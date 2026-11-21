@@ -1,0 +1,26 @@
+LoL Kumanda - Kurulum (arkadaşlar için)
+=======================================
+
+1) LolKumanda.exe dosyasını bilgisayarına indir ve aç.
+   - Windows "Bilgisayarınız korundu" derse: "Ek bilgi" -> "Yine de çalıştır".
+   - Açılan siyah pencereyi KAPATMA, simge durumuna küçültebilirsin.
+
+2) İlk açılışta tarayıcıda bir QR kod açılır.
+   iPhone kamerasıyla okut -> açılan sayfada Paylaş -> "Ana Ekrana Ekle".
+   Artık ana ekranında "Kumanda" uygulaması var.
+
+3) Telefondan:
+   - Mod seç -> lobi kurulur, sıraya gir.
+   - Maç bulununca telefon öter (sessiz modda ses çıkmaz),
+     ya da "Otomatik kabul"u aç, bilgisayar kendisi kabul etsin.
+   - Şampiyon seç / banla, büyü ve rün ayarla.
+   - Mobil veride de çalışır, aynı Wi-Fi gerekmez.
+
+Notlar
+- Bilgisayar açık ve LolKumanda.exe çalışıyor olmalı.
+- LoL kapalıysa telefondan "LoL'ü Başlat" diyebilirsin
+  (Riot Client'ta "Oturumu açık tut" seçili olmalı).
+- QR'ı tekrar görmek için: LolKumanda.exe --qr
+- Kodunu değiştirmek (eski telefonları atmak) için: LolKumanda.exe --yeni-kod
+- QR kod/link sadece SENİN bilgisayarını açar, kimseyle paylaşma.
+- Riot Games ile bağlantılı değildir.

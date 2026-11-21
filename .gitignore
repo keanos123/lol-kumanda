@@ -1,0 +1,6 @@
+node_modules/
+.wrangler/
+agent/build/
+agent/dist/
+__pycache__/
+*.pyc
