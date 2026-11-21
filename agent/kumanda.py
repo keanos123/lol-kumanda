@@ -49,8 +49,38 @@ LCU_EVENTS = [
 
 # ----------------------------------------------------------------- yardımcılar
 
-def log(msg):
-    print(time.strftime("%H:%M:%S"), msg, flush=True)
+LOG_PATH = os.path.join(CONFIG_DIR, "kumanda.log")
+
+
+def log(msg, console=True):
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}"
+    if console:
+        print(time.strftime("%H:%M:%S"), msg, flush=True)
+    try:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        if os.path.exists(LOG_PATH) and os.path.getsize(LOG_PATH) > 2_000_000:
+            os.replace(LOG_PATH, LOG_PATH + ".old")
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+
+
+def find_turn(s):
+    """Benim eylemlerim ve şu an sırası gelen eylemim (yoksa None)."""
+    me = s.get("localPlayerCellId")
+    groups = s.get("actions") or []
+    flat = [a for g in groups for a in g]
+    mine = [a for a in flat if a.get("actorCellId") == me]
+    cur = next((a for a in mine if a.get("isInProgress") and not a.get("completed")), None)
+    if cur is None and ((s.get("timer") or {}).get("phase") == "BAN_PICK"):
+        # isInProgress gelmezse: tamamlanmamış ilk grubu aktif say
+        for g in groups:
+            g = [a for a in g if a.get("type") in ("ban", "pick")]
+            if any(not a.get("completed") for a in g):
+                cur = next((a for a in g if a.get("actorCellId") == me and not a.get("completed")), None)
+                break
+    return flat, mine, cur
 
 
 def load_config():
@@ -426,9 +456,7 @@ class Agent:
         if not isinstance(s, dict):
             return None
         me = s.get("localPlayerCellId")
-        flat = [a for grp in s.get("actions") or [] for a in grp]
-        mine = [a for a in flat if a.get("actorCellId") == me]
-        cur = next((a for a in mine if a.get("isInProgress") and not a.get("completed")), None)
+        flat, mine, cur = find_turn(s)
         pick = next((a for a in mine if a.get("type") == "pick"), None)
         my_cells = {p.get("cellId") for p in s.get("myTeam") or []}
 
@@ -566,13 +594,18 @@ class Agent:
     # --- telefondan gelen komutlar
     def handle_cmd(self, msg):
         cid = msg.get("id")
+        a, p = msg.get("a"), msg.get("p") or {}
+        quiet = a in ("sync", "friends")
         try:
-            data = self.run_cmd(msg.get("a"), msg.get("p") or {})
+            data = self.run_cmd(a, p)
+            if not quiet:
+                log(f"komut {a} {json.dumps(p, ensure_ascii=False)} -> tamam", console=False)
             self.send({"t": "res", "id": cid, "ok": True, "data": data})
         except LcuError as e:
+            log(f"komut {a} {json.dumps(p, ensure_ascii=False)} -> HATA: {e}")
             self.send({"t": "res", "id": cid, "ok": False, "error": str(e)})
         except Exception as e:
-            traceback.print_exc()
+            log(f"komut {a} -> BEKLENMEYEN HATA: {e}\n{traceback.format_exc()}")
             self.send({"t": "res", "id": cid, "ok": False, "error": f"Beklenmeyen hata: {e}"})
         self.trigger()
 
@@ -621,7 +654,7 @@ class Agent:
             L.must("POST", "/lol-matchmaking/v1/ready-check/decline")
             return True
         if a in ("hover", "lock"):
-            return self.cmd_pick(a, int(p.get("champ") or 0))
+            return self.cmd_pick(a, int(p.get("champ") or 0), bool(p.get("skip")))
         if a == "spells":
             L.must("PATCH", "/lol-champ-select/v1/session/my-selection",
                    {"spell1Id": int(p["s1"]), "spell2Id": int(p["s2"])})
@@ -662,26 +695,78 @@ class Agent:
             return True
         raise LcuError(f"Bilinmeyen komut: {a}")
 
-    def cmd_pick(self, a, champ):
-        L = self.lcu
-        s = L.get("/lol-champ-select/v1/session")
+    def _session(self):
+        s = self.lcu.get("/lol-champ-select/v1/session")
         if not isinstance(s, dict):
             raise LcuError("Şampiyon seçiminde değilsin")
-        me = s.get("localPlayerCellId")
-        mine = [x for grp in s.get("actions") or [] for x in grp if x.get("actorCellId") == me]
-        cur = next((x for x in mine if x.get("isInProgress") and not x.get("completed")), None)
+        return s
+
+    def _action_by_id(self, aid):
+        try:
+            _, mine, _ = find_turn(self._session())
+        except LcuError:
+            return None
+        return next((x for x in mine if x.get("id") == aid), None)
+
+    def _patch_action(self, act, champ, completed):
+        body = {
+            "id": act["id"],
+            "actorCellId": act.get("actorCellId"),
+            "championId": champ,
+            "completed": completed,
+            "isAllyAction": act.get("isAllyAction", True),
+            "type": act.get("type"),
+        }
+        return self.lcu.req("PATCH", f"/lol-champ-select/v1/session/actions/{act['id']}", body)
+
+    def cmd_pick(self, a, champ, skip=False):
+        L = self.lcu
+        _, mine, cur = find_turn(self._session())
         if a == "hover":
             act = cur or next((x for x in mine if x.get("type") == "pick" and not x.get("completed")), None)
             if not act:
                 raise LcuError("Şu an seçim yapılamıyor")
-            L.must("PATCH", f"/lol-champ-select/v1/session/actions/{act['id']}", {"championId": champ})
+            st, d = self._patch_action(act, champ, False)
+            if st >= 300:
+                st, d = L.req("PATCH", f"/lol-champ-select/v1/session/actions/{act['id']}", {"championId": champ})
+            if st >= 300:
+                raise LcuError((d or {}).get("message") if isinstance(d, dict) else f"Hata {st}")
             return True
+
         if not cur:
             raise LcuError("Sıra sende değil")
+        kind = "Ban" if cur.get("type") == "ban" else "Seçim"
+        champ = 0 if skip else (champ or cur.get("championId") or 0)
+        if not champ and cur.get("type") == "pick":
+            raise LcuError("Önce bir şampiyon seç")
+        log(f"{kind} isteniyor: şampiyon={champ} eylem={cur.get('id')}")
+        errors = []
+
+        # 1. yol: eylemin tamamını "tamamlandı" olarak gönder
+        st, d = self._patch_action(cur, champ, True)
+        if st >= 300:
+            errors.append(f"patch {st}: {d.get('message') if isinstance(d, dict) else d}")
+        time.sleep(0.35)
+        after = self._action_by_id(cur["id"])
+        if after is None or after.get("completed"):
+            log(f"{kind} kilitlendi (şampiyon {champ})")
+            return True
+
+        # 2. yol: önce üzerine gel, sonra /complete
         if champ:
-            L.must("PATCH", f"/lol-champ-select/v1/session/actions/{cur['id']}", {"championId": champ})
-        L.must("POST", f"/lol-champ-select/v1/session/actions/{cur['id']}/complete")
-        return True
+            L.req("PATCH", f"/lol-champ-select/v1/session/actions/{cur['id']}", {"championId": champ})
+            time.sleep(0.15)
+        st, d = L.req("POST", f"/lol-champ-select/v1/session/actions/{cur['id']}/complete")
+        if st >= 300:
+            errors.append(f"complete {st}: {d.get('message') if isinstance(d, dict) else d}")
+        time.sleep(0.35)
+        after = self._action_by_id(cur["id"])
+        if after is None or after.get("completed"):
+            log(f"{kind} kilitlendi, yedek yolla (şampiyon {champ})")
+            return True
+
+        log(f"{kind} KİLİTLENEMEDİ şampiyon={champ} eylem={json.dumps(after, ensure_ascii=False)} hatalar={errors}")
+        raise LcuError(f"{kind} yapılamadı: " + ("; ".join(errors) or "istemci kabul etmedi"))
 
     def cmd_rec_runes(self, champ, pos):
         L = self.lcu
