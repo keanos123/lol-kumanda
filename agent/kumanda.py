@@ -25,7 +25,7 @@ import websocket
 
 urllib3.disable_warnings()
 
-VERSION = "1.0"
+VERSION = "1.2"
 try:
     from relay_url import RELAY_URL  # derleme sırasında oluşturulur
 except Exception:
@@ -265,6 +265,7 @@ class Agent:
         self.pool = ThreadPoolExecutor(4)
         self.last_state = None
         self.static = None
+        self.static_try = 0.0
         self.me = None
         self.phase = None
         self.pick_cache = {"key": None, "pickable": [], "bannable": []}
@@ -545,6 +546,13 @@ class Agent:
             self.refresh_evt.clear()
             time.sleep(0.12)  # olayları birleştir
             try:
+                # LoL yeni açıldığında şampiyon listesi boş gelebilir: dolana kadar tekrar dene
+                if self.lcu_ok and (not self.static or len(self.static.get("champs") or []) < 100)                         and time.time() - self.static_try > 5:
+                    self.static_try = time.time()
+                    self.load_static()
+                    if len((self.static or {}).get("champs") or []) >= 100:
+                        log(f"Şampiyon listesi yüklendi ({len(self.static['champs'])})")
+                        self.send_static()
                 st = self.build_state()
                 prev = self.phase
                 self.phase = st.get("phase")

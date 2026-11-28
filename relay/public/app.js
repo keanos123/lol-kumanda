@@ -109,6 +109,7 @@ function onMsg(d) {
     app.spells = new Map(m.spells.map((s) => [s[0], { id: s[0], name: s[1], icon: s[2], modes: s[3] || [] }]));
     app.queues = new Map(m.queues.map((q) => [q[0], { id: q[0], name: q[1], mode: q[2], cat: q[3], ranked: q[4] }]));
     app.gridKey = "";
+    if (app.champ.size < 100) loadChampsCdn();
     render();
   } else if (m.t === "state") {
     app.S = m.s;
@@ -123,6 +124,23 @@ function onMsg(d) {
       m.ok ? p.res(m.data) : p.rej(new Error(m.error || "Hata"));
     }
   }
+}
+
+// Bilgisayardan şampiyon listesi boş gelirse (LoL yeni açıldıysa) listeyi CDN'den al
+let champCdnBusy = false;
+async function loadChampsCdn() {
+  if (champCdnBusy || app.champ.size >= 100) return;
+  champCdnBusy = true;
+  try {
+    const r = await fetch(`${CDN}/v1/champion-summary.json`, { cache: "force-cache" });
+    const list = await r.json();
+    const m = new Map();
+    for (const c of list) {
+      if (!(c.id > 0 && c.id < 10000)) continue;
+      m.set(c.id, { id: c.id, name: c.name, alias: c.alias || "", roles: c.roles || [], n: norm(c.name) });
+    }
+    if (m.size > app.champ.size) { app.champ = m; app.gridKey = ""; render(); }
+  } catch {} finally { champCdnBusy = false; }
 }
 
 function cmd(a, p = {}) {
@@ -208,7 +226,7 @@ function onState() {
   if (phase !== "ReadyCheck") document.title = "LoL Kumanda";
 
   if (phase !== "ChampSelect" && app.prevPhase === "ChampSelect") { app.sel = 0; app.search = ""; }
-  if (phase === "ChampSelect" && app.prevPhase !== "ChampSelect") { app.sel = 0; app.search = ""; app.role = ""; app.gridKey = ""; app.prevTurn = null; app.prevTurnType = null; }
+  if (phase === "ChampSelect" && app.prevPhase !== "ChampSelect") { loadChampsCdn(); app.sel = 0; app.search = ""; app.role = ""; app.gridKey = ""; app.prevTurn = null; app.prevTurnType = null; }
   const cs = S.cs;
   const turnId = cs && cs.turn ? cs.turn.id : null;
   if (cs && turnId !== app.prevTurn) {
